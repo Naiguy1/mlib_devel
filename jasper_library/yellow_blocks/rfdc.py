@@ -1053,50 +1053,27 @@ class rfdc(YellowBlock):
 
     return cmds
 
-
   def gen_xsct_tcl_cmds(self, jdts_dir):
     """
     Generate xsct commands to produce a custom text dump intermediate representation of the rfdc configuration 
-    for device tree generation
+    for device tree generation.
+
+    Gutted with new sdtgen/lopper pipeline, but kept here in case of weird TCL related errors from other legacy toolflow portions
 
     Args:
-      jtds_dir (str): directory where build and intermediate products are placed
+      jdts_dir (str): directory where build and intermediate products are placed
 
     returns:
       tcl_cmds (list[str]): xsct commands to append to custom xsct scripts
     """
-    tcl_cmds = []
-
-    tcl_cmds.append('')
-    tcl_cmds.append('# generate property list for manual device tree node generation')
-    tcl_cmds.append('set rfdc_dts_dir {:s}/rfdc'.format(jdts_dir))
-    tcl_cmds.append('file mkdir $rfdc_dts_dir')
-    tcl_cmds.append('set ofile "${{rfdc_dts_dir}}/{:s}"'.format('rfdc.txt'))
-    tcl_cmds.append('set rfdc [hsi::get_cells usp_rf_data_converter_0]')
-    tcl_cmds.append('set prop_list [common::report_property -return_string $rfdc]')
-    tcl_cmds.append('set clk_pins [hsi::get_pins -of_objects [hsi::get_cells -hier $rfdc] -filter {TYPE==clk&&DIRECTION==I}]')
-    tcl_cmds.append('set out "${prop_list}\\nDT.CLOCKS ${clk_pins}"')
-    tcl_cmds.append('set fd_dts_outfile [open $ofile w+]')
-    tcl_cmds.append('puts $fd_dts_outfile $out')
-    tcl_cmds.append('close $fd_dts_outfile')
-    tcl_cmds.append('')
-
-    return tcl_cmds
-
+    return []
 
   def gen_dt_node(self, mmap_info, jdts_dir):
-    """
-    """
-    baseaddr = mmap_info['baseaddr']
-    # where the intermediate configuration information from xsct is stored
-    propinfo = '{:s}/{:s}/{:s}'.format(jdts_dir, 'rfdc', 'rfdc.txt')
-    # our output peripheral fragment
-    dtsopath = '{:s}/{:s}/{:s}'.format(jdts_dir, 'rfdc', 'rfdc-overlay-fragment')
-
-    # writes dtsi fragment
-    dt = self.gen_rfdc_dt(propinfo, dtsopath, '0x{:s}'.format(baseaddr))
-
-    return dt
+      """
+      Bypassed for modern System Device Tree compilation. Node mapping 
+      is handled automatically through sdtgen and lopper pipelines.
+      """
+      return None
 
 
   def gen_rfdc_dt(self, fpath, opath, baseaddr):

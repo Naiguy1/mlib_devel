@@ -26,6 +26,8 @@ import csv      # read core_info.tab to populate device tree nodes in VitisBacke
 # For xml2vhdl generation from Oxford
 import xml.dom.minidom
 import xml.etree.ElementTree as ET
+# For new Python sdtgen to process .xsa files
+import subprocess
 
 #JH: I don't know what this is, but I suspect here is a better place for it than constraints.py
 MAX_IMAGE_CHUNK_SIZE = 1988
@@ -1384,50 +1386,55 @@ class VitisBackend(ToolflowBackend):
              tree overaly description that is later compiled with `dtc` producing a compatible
              overlay.
         """
-        xsct_cmds = []
+        # Changes: 
+        # 1. Removed the legacy xsct command generation loop and the XILINX_PATH environment 
+        #    variable modification.
+        # 2. Integrated the sdtgen pipeline to natively extract the complete system topology 
+        #    directly from the exported Vivado hardware handoff archive (.xsa).
+        # 3. Implemented the lopper filtering engine to parse the raw system device tree and 
+        #    isolate programmable logic peripheral allocations into the standard pl.dtsi layout.
 
-        self.logger.info('Building xsct script')
-        xsct_cmds.append('puts "starting jasper device tree generation"')
-        # add directory to create dt build directory
-        xsct_cmds.append('set jdts_dir {:s}'.format(os.path.join(self.jdtspath, 'xil')))
-        xsct_cmds.append('file mkdir $jdts_dir')
-        xsct_cmds.append('hsi::open_hw_design {:s}'.format(self.xsa_loc))
-        #tclpath = os.path.join(os.getenv('MLIB_DEVEL_PATH'), os.path.join('jasper_library', 'hsi_plnx'))
-        #xsct_cmds.append('set tclpath "{:s}"'format(tclpath))
+        self.logger.info('Extracting raw device tree via sdtgen')
+        # Define your staging directory for the raw System Device Tree
+        sdt_output_dir = os.path.join(self.jdtspath, 'sdt_raw')
+        os.makedirs(sdt_output_dir, exist_ok=True)
 
-        # Use xsct (vitis) to generate software products for the platform/hardware in our projects
-        # board design. Until the device tree overlay is more fully accepted in the toolflow we do not
-        # even need to generate the xilinx products
-        xsct_cmds.append('')
-        xsct_cmds.append('# generate xilinx device tree products from xsa/block design')
-        xsct_cmds.append('hsi::set_repo_path {:s}'.format(self.xlnx_dt_path))
-        xsct_cmds.append('set processor [hsi::get_cells * -filter {IP_TYPE==PROCESSOR}]')
-        xsct_cmds.append('set processor [lindex $processor 0]')
-        xsct_cmds.append('hsi::create_sw_design device-tree -os device_tree -proc $processor')
-        xsct_cmds.append('hsi::set_property CONFIG.dt_overlay true [hsi::get_os]')
-        xsct_cmds.append('hsi::generate_target -dir $jdts_dir')
-        #################################################################################
+        # Run sdtgen using the embedded TCL interpreter evaluation mode
+        sdtgen_cmd = [
+            'sdtgen',
+            '-eval',
+            f'set_dt_param -xsa {{{self.xsa_loc}}} -dir {{{sdt_output_dir}}}; generate_sdt'
+        ]
 
-        # Allow jasper blocks to generate xsct tcl to create any needed products
-        for p in self.periph_objs:
-            cmds = p.gen_xsct_tcl_cmds(jdts_dir=self.jdtspath)
-            if cmds is not None:
-                for c in cmds:
-                    xsct_cmds.append(c)
+        self.logger.info(f"Executing sdtgen: {' '.join(sdtgen_cmd)}")
+        res = subprocess.run(sdtgen_cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            self.logger.error(res.stderr)
+            raise RuntimeError("sdtgen hardware processing failed!")
 
-        xsct_cmds.append('hsi::close_hw_design [hsi::current_hw_design]')
+        self.logger.info('Filtering programmable logic via lopper')
+        # Select the generated base system device tree source file
+        base_sdt_file = os.path.join(sdt_output_dir, 'system-top.dts')
 
-        xc = '\n'.join(xsct_cmds)
-        xsct_tcl = os.path.join(self.compile_dir, 'xsct_gogogo.tcl')
-        helpers.write_file(xsct_tcl, xc)
+        # Setup target destination path matching the old output configuration
+        os.makedirs(self.jdtspath, exist_ok=True)
+        output_dtsi = os.path.join(self.jdtspath, 'pl.dtsi')
 
-        # TODO removing `XILINX_PATH` here is a hack for now to work updating Vitis 2020.2 to Vitis 2021.1
-        # for newer versions of the tools `XILINX_PATH` is an env var that Xilinx uses for their Vitis tool
-        # and our library env var clobbers it causing xsct to fail when starting
-        del os.environ['XILINX_PATH']
-        rv = os.system('xsct {:s}'.format(xsct_tcl))
-        if rv:
-            raise Exception('xsct (Vitis) failed!')
+        # Craft the lopper invocation using the target input framework
+        lopper_cmd = [
+            'lopper',
+            '-f', # Force overwrite
+            '-i', 'device-tree-xlnx/lopper/fragments/pl-overlay.yaml', # Path to standard overlay ruleset
+            base_sdt_file,
+            output_dtsi
+        ]
+
+        self.logger.info(f"Executing lopper: {' '.join(lopper_cmd)}")
+        res = subprocess.run(lopper_cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            self.logger.error(res.stderr)
+            raise RuntimeError("lopper filtering failed to generate device tree blocks!")
+
 
         """
         With software products generated from everything in our hardware platform we can Now make another pass
